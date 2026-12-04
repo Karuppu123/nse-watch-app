@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NSE Live Watchlist</title>
+    <link rel="manifest" href="/manifest.json">
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; background: linear-gradient(135deg, #eef2ff 0%, #e0f2fe 100%); color: #1e293b; margin: 0; padding: 16px; min-height: 100vh; }
+        .wrap { max-width: 1040px; margin: 0 auto; }
+        .card { background: #ffffff; border-radius: 14px; box-shadow: 0 2px 10px rgba(15,23,42,0.06); border: 1px solid #e2e8f0; padding: 16px 20px; margin-bottom: 14px; }
+        .top, .bar, .controls, .bar-left, .bar-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .top, .bar { justify-content: space-between; }
+        h1 { margin: 0; font-size: 22px; color: #3730a3; }
+        #status { margin: 4px 0 0; font-size: 12px; color: #64748b; }
+        input[type="text"] { padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; outline: none; }
+        button { border: none; border-radius: 8px; padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .btn-add { background: #4f46e5; color: #fff; }
+        .btn-all { background: #059669; color: #fff; }
+        .btn-xl { background: #0284c7; color: #fff; }
+        .btn-na { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
+        .btn-ref, .tab, .sort-btn { background: #fff; color: #475569; border: 1px solid #cbd5e1; }
+        .btn-ref { background: #f1f5f9; color: #334155; }
+        .tab.active, .sort-btn.active { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+        .btn-del { background: #fff1f2; color: #e11d48; border: 1px solid #fecdd3; padding: 4px 8px; font-size: 11px; }
+        .btn-del-sel { background: #e11d48; color: #fff; }
+        .tbl-wrap { background: #fff; border-radius: 14px; box-shadow: 0 2px 10px rgba(15,23,42,0.06); border: 1px solid #e2e8f0; overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; white-space: nowrap; }
+        th { background: #f8fafc; color: #64748b; font-size: 11px; text-transform: uppercase; padding: 14px 16px; text-align: right; border-bottom: 1px solid #e2e8f0; }
+        th:nth-child(1), td:nth-child(1) { text-align: center; width: 36px; }
+        th:nth-child(2), td:nth-child(2) { text-align: left; }
+        td { padding: 12px 16px; text-align: right; border-bottom: 1px solid #f1f5f9; }
+        tr:hover { background: #f8fafc; }
+        .up { color: #059669; background: #ecfdf5; padding: 3px 8px; border-radius: 6px; font-weight: 600; font-size: 12px; }
+        .dn { color: #e11d48; background: #fff1f2; padding: 3px 8px; border-radius: 6px; font-weight: 600; font-size: 12px; }
+        .sub { font-size: 11px; margin-left: 4px; opacity: .85; }
+        .more-bar { text-align: center; padding: 16px; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <div class="card top">
+        <div>
+            <h1>NSE Live Watchlist</h1>
+            <p id="status">Loading live prices...</p>
+        </div>
+        <div class="controls">
+            <input id="symIn" type="text" placeholder="Add e.g. TCS" style="width: 130px" onkeydown="if(event.key==='Enter')addStock()">
+            <button class="btn-add" onclick="addStock()">Add</button>
+            <button class="btn-all" onclick="loadAllNSE()">Load All NSE</button>
+            <input id="xlIn" type="file" accept=".xlsx,.xls" class="hidden" onchange="uploadExcel()">
+            <button class="btn-xl" onclick="document.getElementById('xlIn').click()">Upload Excel</button>
+            <button class="btn-na" onclick="cleanNA()">Clean N/A</button>
+            <button class="btn-ref" onclick="resetDefault()">Reset Default</button>
+            <button class="btn-ref" onclick="fetchVisiblePrices()">↻ Refresh</button>
+            <button id="delSelBtn" class="btn-del-sel hidden" onclick="deleteSelected()">Delete Selected</button>
+        </div>
+    </div>
+
+    <div class="bar">
+        <div class="bar-left">
+            <input id="searchIn" type="text" placeholder="Search 3000+..." style="width: 150px" oninput="onSearch()">
+            <button id="tab-all" class="tab active" onclick="setFilter('all')">All</button>
+            <button id="tab-gainers" class="tab" onclick="setFilter('gainers')">▲ Gainers</button>
+            <button id="tab-losers" class="tab" onclick="setFilter('losers')">▼ Losers</button>
+        </div>
+        <div class="bar-right">
+            <button id="sort-az" class="sort-btn" onclick="setSort('az')">Sort A-Z</button>
+            <button id="sort-pct" class="sort-btn" onclick="setSort('pct')">Sort %</button>
+            <button id="sort-price" class="sort-btn" onclick="setSort('price')">Sort Price</button>
+        </div>
+    </div>
+
+    <div class="tbl-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th><input type="checkbox" id="chkAll" onchange="toggleAll(this)"></th>
+                    <th>SYMBOL</th>
+                    <th>PRICE (₹)</th>
+                    <th>DAY HIGH</th>
+                    <th>DAY LOW</th>
+                    <th>CHANGE</th>
+                    <th>DEL</th>
+                </tr>
+            </thead>
+            <tbody id="tbody"></tbody>
+        </table>
+        <div id="moreBar" class="more-bar hidden">
+            <button class="btn-add" onclick="loadMore()">Load Next 50 Stocks</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    const DEF = ["RELIANCE","TCS","HDFCBANK","INFY","ICICIBANK","HINDUNILVR","SBIN","BHARTIARTL","ITC","LT","BAJFINANCE","ASIANPAINT","MARUTI","SUNPHARMA","TITAN","TATAMOTORS","NTPC","AXISBANK","ULTRACEMCO","WIPRO"];
+    let syms = JSON.parse(localStorage.getItem("nse_syms") || "null") || [...DEF];
+    let priceMap = {};
+    let visibleLimit = 50;
+    let sel = new Set(), fMode = "all", sMode = "none";
+
+    const save = () => localStorage.setItem("nse_syms", JSON.stringify(syms));
+
+    function getFilteredSymbols() {
+        const q = document.getElementById("searchIn").value.trim().toUpperCase();
+        return syms.filter(s => s.includes(q));
+    }
+
+    async function fetchVisiblePrices() {
+        save();
+        const targetSyms = getFilteredSymbols().slice(0, visibleLimit);
+        document.getElementById("status").innerText = `Updating ${targetSyms.length} of ${syms.length} NSE stocks...`;
+        try {
+            const r = await fetch("/api/prices", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ symbols: targetSyms })
+            });
+            const data = await r.json();
+            data.forEach(item => { priceMap[item.symbol] = item; });
+            renderTable();
+            document.getElementById("status").innerText = `Total: ${syms.length} NSE stocks (Showing ${targetSyms.length}) • Updated: ${new Date().toLocaleTimeString("en-IN")}`;
+        } catch (e) {
+            document.getElementById("status").innerText = "Failed to fetch live prices.";
+        }
+    }
+
+    async function loadAllNSE() {
+        document.getElementById("status").innerText = "Fetching complete NSE stock list (2,000+ symbols)...";
+        try {
+            const r = await fetch("/api/all-nse");
+            const d = await r.json();
+            if (d.symbols && d.symbols.length) {
+                syms = Array.from(new Set([...syms, ...d.symbols]));
+                visibleLimit = 50;
+                fetchVisiblePrices();
+            } else {
+                document.getElementById("status").innerText = "Could not load full NSE list right now.";
+            }
+        } catch (e) {
+            document.getElementById("status").innerText = "Error loading all NSE symbols.";
+        }
+    }
+
+    function loadMore() {
+        visibleLimit += 50;
+        fetchVisiblePrices();
+    }
+
+    let searchTimer;
+    function onSearch() {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+            visibleLimit = 50;
+            fetchVisiblePrices();
+        }, 400);
+    }
+
+    function setFilter(m) {
+        fMode = m;
+        ["all","gainers","losers"].forEach(x => document.getElementById("tab-" + x).classList.toggle("active", x === m));
+        renderTable();
+    }
+
+    function setSort(m) {
+        sMode = sMode === m ? "none" : m;
+        ["az","pct","price"].forEach(x => document.getElementById("sort-" + x).classList.toggle("active", x === sMode));
+        renderTable();
+    }
+
+    function renderTable() {
+        const filtered = getFilteredSymbols();
+        const slice = filtered.slice(0, visibleLimit);
+        let d = slice.map(s => priceMap[s] || { symbol: s, price: "LOADING" });
+
+        if (fMode === "gainers") d = d.filter(r => typeof r.price === "number" && r.change > 0);
+        if (fMode === "losers") d = d.filter(r => typeof r.price === "number" && r.change < 0);
+        if (sMode === "az") d.sort((a, b) => a.symbol.localeCompare(b.symbol));
+        if (sMode === "pct") d.sort((a, b) => (typeof b.price === "number" ? b.pct_change : -9999) - (typeof a.price === "number" ? a.pct_change : -9999));
+        if (sMode === "price") d.sort((a, b) => (typeof b.price === "number" ? b.price : -1) - (typeof a.price === "number" ? a.price : -1));
+
+        document.getElementById("tbody").innerHTML = d.map(r => {
+            const chk = sel.has(r.symbol) ? "checked" : "";
+            if (r.price === "LOADING") {
+                return `<tr><td><input type="checkbox" ${chk} onchange="toggleRow('${r.symbol}',this.checked)"></td><td><b>${r.symbol}</b></td><td colspan="4" style="text-align:center;color:#94a3b8">Fetching price...</td><td><button class="btn-del" onclick="removeStock('${r.symbol}')">X</button></td></tr>`;
+            }
+            if (r.price === "N/A") {
