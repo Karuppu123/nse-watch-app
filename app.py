@@ -1,7 +1,5 @@
 import os
 import re
-import csv
-import io
 import time
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +29,6 @@ ADAPTER = HTTPAdapter(pool_connections=30, pool_maxsize=30)
 SESSION.mount("https://", ADAPTER)
 
 CACHE = {}
-ALL_NSE_CACHE = []
 IGNORE_WORDS = {"SYMBOL", "SYMBOLS", "STOCK", "STOCKS", "TICKER", "NAME", "COMPANY", "SR", "NO", "S.NO", "SL"}
 
 
@@ -62,27 +59,9 @@ def fetch_stock(symbol):
     if sym in CACHE and now - CACHE[sym]["t"] < 55:
         return CACHE[sym]["d"]
 
-    # 1. Primary: Yahoo Finance Chart API (fast & reliable on cloud servers)
-    try:
-        y_url = f"https://yahoo.com{sym}.NS?interval=1d&range=1d"
-        r = SESSION.get(y_url, timeout=5)
-        if r.status_code == 200:
-            meta = r.json()["chart"]["result"][0]["meta"]
-            price = meta.get("regularMarketPrice")
-            if price:
-                prev = meta.get("chartPreviousClose") or meta.get("previousClose") or price
-                high = meta.get("regularMarketDayHigh") or price
-                low = meta.get("regularMarketDayLow") or price
-                data = _format_row(sym, price, prev, high, low)
-                CACHE[sym] = {"t": now, "d": data}
-                return data
-    except Exception as e:
-        logging.error(f"{sym} Yahoo failed -> {e}")
-
-    # 2. Fallback: Google Finance
     try:
         g_url = f"https://google.com{sym}:NSE"
-        resp = SESSION.get(g_url, timeout=5)
+        resp = SESSION.get(g_url, timeout=6)
         m_p = re.search(r'data-last-price="([0-9.]+)"', resp.text)
         m_c = re.search(r'Previous close</div><div[^>]*>₹?([0-9,.]+)', resp.text)
         if m_p:
@@ -97,8 +76,26 @@ def fetch_stock(symbol):
             data = _format_row(sym, price, prev, high, low)
             CACHE[sym] = {"t": now, "d": data}
             return data
+        logging.error(f"{sym} failed -> Google HTTP {resp.status_code}")
     except Exception as e:
-        logging.error(f"{sym} Google failed -> {e}")
+        logging.error(f"{sym} failed -> Google:{e}")
+
+    # Fallback if Google Finance blocks cloud server IP
+    try:
+        y_url = f"https://yahoo.com{sym}.NS?interval=1d&range=1d"
+        r = SESSION.get(y_url, timeout=5)
+        if r.status_code == 200:
+            meta = r.json()["chart"]["result"][0]["meta"]
+            price = meta.get("regularMarketPrice")
+            if price:
+                prev = meta.get("chartPreviousClose") or meta.get("previousClose") or price
+                high = meta.get("regularMarketDayHigh") or price
+                low = meta.get("regularMarketDayLow") or price
+                data = _format_row(sym, price, prev, high, low)
+                CACHE[sym] = {"t": now, "d": data}
+                return data
+    except Exception as e:
+        logging.error(f"{sym} failed -> Yahoo:{e}")
 
     data = {
         "symbol": sym,
@@ -131,44 +128,9 @@ def manifest():
     })
 
 
-@app.route("/api/all-nse", methods=["GET"])
-def all_nse():
-    global ALL_NSE_CACHE
-    if ALL_NSE_CACHE:
-        return jsonify({"symbols": ALL_NSE_CACHE})
-    try:
-        url = "https://nseindia.com"
-        resp = SESSION.get(url, timeout=8)
-        reader = csv.DictReader(io.StringIO(resp.text))
-        syms = [
-            row["SYMBOL"].strip().upper()
-            for row in reader
-            if row.get("SYMBOL") and row.get("SERIES", "").strip() == "EQ"
-        ]
-        if syms:
-            ALL_NSE_CACHE = list(dict.fromkeys(syms))
-            return jsonify({"symbols": ALL_NSE_CACHE})
-    except Exception as e:
-        logging.error(f"All NSE CSV error -> {e}")
-
-    fallback = [
-        "RELIANCE","TCS","HDFCBANK","INFY","ICICIBANK","HINDUNILVR","SBIN","BHARTIARTL","ITC","LT",
-        "BAJFINANCE","ASIANPAINT","MARUTI","SUNPHARMA","TITAN","TATAMOTORS","NTPC","AXISBANK","ULTRACEMCO","WIPRO",
-        "ADANIENT","ADANIPORTS","APOLLOHOSP","BAJAJ-AUTO","BAJAJFINSV","BEL","BPCL","BRITANNIA","CIPLA","COALINDIA",
-        "DRREDDY","EICHERMOT","GRASIM","HCLTECH","HDFCLIFE","HEROMOTOCO","HINDALCO","INDUSINDBK","JSWSTEEL","KOTAKBANK",
-        "M&M","NESTLEIND","ONGC","POWERGRID","SBILIFE","SHRIRAMFIN","TATACONSUM","TATASTEEL","TECHM","TRENT",
-        "ZOMATO","IRCTC","HAL","VBL","DLF","SIEMENS","JIOFIN","PIDILITIND","IOC","DIVISLAB","BAJAJHLDNG",
-        "CHOLAFIN","BANKBARODA","PNB","CANBK","UNIONBANK","IDFCFIRSTB","AUBANK","FEDERALBNK","INDHOTEL","TATAPOWER",
-        "NHPC","PFC","RECLTD","IRFC","RVNL","MAZDOCK","COCHINSHIP","BHEL","SAIL","NMDC","VEDL","GAIL","PETRONET",
-        "IGL","MGL","BOSCHLTD","MOTHERSON","TVSMOTOR","ASHOKLEY","MRF","BALKRISIND","PIIND","UPL","SRF","ATUL",
-        "DEEPAKNTR","NAVINFLUOR","POLYCAB","HAVELLS","VOLTAS","BLUESTARCO","CROMPTON","DIXON","KAYNES","SUZLON"
-    ]
-    return jsonify({"symbols": fallback})
-
-
 @app.route("/api/prices", methods=["POST"])
 def api_prices():
-    symbols = request.json.get("symbols", [])[:60]
+    symbols = request.json.get("symbols", [])
     with ThreadPoolExecutor(max_workers=20) as ex:
         results = list(ex.map(fetch_stock, symbols))
     return jsonify(results)
@@ -198,6 +160,15 @@ def parse_excel():
     except Exception as e:
         logging.error(f"Excel error -> {e}")
         return jsonify({"symbols": [], "error": str(e)}), 400
+
+
+@app.route("/logs")
+def view_logs():
+    if not os.path.exists(LOG_FILE):
+        return "<pre>No errors logged yet.</pre>"
+    with open(LOG_FILE, "r", encoding="utf-8") as f:
+        lines = f.readlines()[-100:]
+    return f"<pre>{''.join(lines) or 'Log file is empty.'}</pre>"
 
 
 if __name__ == "__main__":
