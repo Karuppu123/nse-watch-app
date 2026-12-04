@@ -8,16 +8,13 @@ from requests.adapters import HTTPAdapter
 import openpyxl
 from flask import Flask, render_template, jsonify, request
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-LOG_FILE = "/tmp/error.log" if os.environ.get("VERCEL") else os.path.join(BASE_DIR, "error.log")
-
 logging.basicConfig(
-    filename=LOG_FILE,
     level=logging.ERROR,
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, template_folder=os.path.join(BASE_DIR, "templates"))
 
 SESSION = requests.Session()
@@ -59,6 +56,24 @@ def fetch_stock(symbol):
     if sym in CACHE and now - CACHE[sym]["t"] < 55:
         return CACHE[sym]["d"]
 
+    # Primary: Yahoo Finance Chart API
+    try:
+        y_url = f"https://yahoo.com{sym}.NS?interval=1d&range=1d"
+        r = SESSION.get(y_url, timeout=5)
+        if r.status_code == 200:
+            meta = r.json()["chart"]["result"][0]["meta"]
+            price = meta.get("regularMarketPrice")
+            if price:
+                prev = meta.get("chartPreviousClose") or meta.get("previousClose") or price
+                high = meta.get("regularMarketDayHigh") or price
+                low = meta.get("regularMarketDayLow") or price
+                data = _format_row(sym, price, prev, high, low)
+                CACHE[sym] = {"t": now, "d": data}
+                return data
+    except Exception as e:
+        logging.error(f"{sym} failed -> Yahoo:{e}")
+
+    # Fallback: Google Finance
     try:
         g_url = f"https://google.com{sym}:NSE"
         resp = SESSION.get(g_url, timeout=6)
@@ -76,26 +91,8 @@ def fetch_stock(symbol):
             data = _format_row(sym, price, prev, high, low)
             CACHE[sym] = {"t": now, "d": data}
             return data
-        logging.error(f"{sym} failed -> Google HTTP {resp.status_code}")
     except Exception as e:
         logging.error(f"{sym} failed -> Google:{e}")
-
-    # Fallback if Google Finance blocks cloud server IP
-    try:
-        y_url = f"https://yahoo.com{sym}.NS?interval=1d&range=1d"
-        r = SESSION.get(y_url, timeout=5)
-        if r.status_code == 200:
-            meta = r.json()["chart"]["result"][0]["meta"]
-            price = meta.get("regularMarketPrice")
-            if price:
-                prev = meta.get("chartPreviousClose") or meta.get("previousClose") or price
-                high = meta.get("regularMarketDayHigh") or price
-                low = meta.get("regularMarketDayLow") or price
-                data = _format_row(sym, price, prev, high, low)
-                CACHE[sym] = {"t": now, "d": data}
-                return data
-    except Exception as e:
-        logging.error(f"{sym} failed -> Yahoo:{e}")
 
     data = {
         "symbol": sym,
@@ -160,15 +157,6 @@ def parse_excel():
     except Exception as e:
         logging.error(f"Excel error -> {e}")
         return jsonify({"symbols": [], "error": str(e)}), 400
-
-
-@app.route("/logs")
-def view_logs():
-    if not os.path.exists(LOG_FILE):
-        return "<pre>No errors logged yet.</pre>"
-    with open(LOG_FILE, "r", encoding="utf-8") as f:
-        lines = f.readlines()[-100:]
-    return f"<pre>{''.join(lines) or 'Log file is empty.'}</pre>"
 
 
 if __name__ == "__main__":
