@@ -7,7 +7,7 @@
     <link rel="manifest" href="/manifest.json">
     <style>
         body { font-family: system-ui, -apple-system, sans-serif; background: linear-gradient(135deg, #eef2ff 0%, #e0f2fe 100%); color: #1e293b; margin: 0; padding: 16px; min-height: 100vh; }
-        .wrap { max-width: 980px; margin: 0 auto; }
+        .wrap { max-width: 1180px; margin: 0 auto; }
         .card { background: #ffffff; border-radius: 14px; box-shadow: 0 2px 10px rgba(15,23,42,0.06); border: 1px solid #e2e8f0; padding: 16px; margin-bottom: 14px; }
         .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
         h1 { margin: 0; font-size: 22px; color: #3730a3; }
@@ -23,14 +23,21 @@
         .bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
         .tab { background: #fff; color: #475569; border: 1px solid #cbd5e1; }
         .tab.active { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+        .tab-drop.active { background: #e11d48; color: #fff; border-color: #e11d48; }
         .tbl-wrap { background: #fff; border-radius: 14px; box-shadow: 0 2px 10px rgba(15,23,42,0.06); border: 1px solid #e2e8f0; overflow-x: auto; }
         table { width: 100%; border-collapse: collapse; font-size: 14px; white-space: nowrap; }
         th { background: #f8fafc; color: #64748b; font-size: 11px; text-transform: uppercase; padding: 12px; text-align: right; border-bottom: 1px solid #e2e8f0; }
         th:nth-child(1), th:nth-child(2), td:nth-child(1), td:nth-child(2) { text-align: left; }
         td { padding: 12px; text-align: right; border-bottom: 1px solid #f1f5f9; }
         tr:hover { background: #f8fafc; }
+        tr.drop-alert { background: #fff1f2; }
+        tr.drop-alert:hover { background: #ffe4e6; }
         .up { color: #059669; background: #ecfdf5; padding: 3px 8px; border-radius: 6px; font-weight: 600; font-size: 12px; }
         .dn { color: #e11d48; background: #fff1f2; padding: 3px 8px; border-radius: 6px; font-weight: 600; font-size: 12px; }
+        .arrow-up { color: #059669; font-weight: 700; margin-left: 4px; }
+        .arrow-dn { color: #e11d48; font-weight: 700; margin-left: 4px; }
+        .sub-tag { display: block; font-size: 11px; margin-top: 2px; font-weight: 600; }
+        .drop-badge { color: #fff; background: #e11d48; padding: 3px 8px; border-radius: 6px; font-weight: 700; font-size: 12px; }
         .hidden { display: none; }
         .more-bar { text-align: center; padding: 14px; }
     </style>
@@ -48,6 +55,7 @@
             <input id="xlIn" type="file" accept=".xlsx,.xls" class="hidden" onchange="uploadExcel()">
             <button class="btn-xl" onclick="document.getElementById('xlIn').click()">Upload Excel</button>
             <button class="btn-na" onclick="cleanNA()">Clean N/A</button>
+            <button class="btn-ref" onclick="resetTracker()">Reset High/Low</button>
             <button class="btn-ref" onclick="resetList()">Reset Default</button>
             <button class="btn-ref" onclick="fetchPrices()">↻ Refresh</button>
         </div>
@@ -57,12 +65,14 @@
         <div class="controls">
             <input id="searchIn" type="text" placeholder="Search 3000+..." oninput="visibleLimit=200;render()">
             <button id="t-all" class="tab active" onclick="setTab('all')">All</button>
+            <button id="t-drop5" class="tab tab-drop" onclick="setTab('drop5')">▼ Drop ≥ ₹5 (<span id="dropCnt">0</span>)</button>
             <button id="t-gain" class="tab" onclick="setTab('gain')">▲ Gainers</button>
             <button id="t-loss" class="tab" onclick="setTab('loss')">▼ Losers</button>
             <button id="remBtn" class="btn-del hidden" onclick="removeSel()">Remove (<span id="selCnt">0</span>)</button>
         </div>
         <div class="controls">
             <button class="tab" onclick="setSort('symbol')">Sort A-Z</button>
+            <button class="tab" onclick="setSort('drop_from_high')">Sort Drop ₹</button>
             <button class="tab" onclick="setSort('pct_change')">Sort %</button>
             <button class="tab" onclick="setSort('price')">Sort Price</button>
         </div>
@@ -74,9 +84,10 @@
                 <tr>
                     <th style="width:30px"><input id="selAll" type="checkbox" onchange="toggleAll(this)"></th>
                     <th>Symbol</th>
-                    <th>Price (₹)</th>
-                    <th>Day High</th>
-                    <th>Day Low</th>
+                    <th>Current Value (▲/▼)</th>
+                    <th>Day High / ▲ Highest</th>
+                    <th>Drop from High</th>
+                    <th>Day Low / ▼ Lowest</th>
                     <th>Change</th>
                     <th style="text-align:center">Del</th>
                 </tr>
@@ -89,6 +100,7 @@
         </div>
     </div>
 </div>
+
 <script>
 if ('serviceWorker' in navigator) { navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())); }
 const DEFAULTS = ['RELIANCE','TCS','INFY','HDFCBANK'];
@@ -96,11 +108,26 @@ let list = JSON.parse(localStorage.getItem('nse_list')) || [...DEFAULTS];
 let data = [], tab = 'all', sField = null, sDir = 'desc', sel = new Set(), busy = false, visibleLimit = 200;
 const save = () => localStorage.setItem('nse_list', JSON.stringify(list));
 
+const MIN_DROP_RS = 5; // Minimum ₹5 drop from Highest High
+
+// Memory tracker for Previous Price, Highest High, and Lowest Low per stock
+let tracker = {};
+
+function resetTracker() {
+    tracker = {};
+    fetchPrices();
+}
+
 function setTab(t) {
     tab = t; visibleLimit = 200;
-    ['all','gain','loss'].forEach(k => document.getElementById('t-'+k).className = k===t ? 'tab active' : 'tab');
+    ['all','drop5','gain','loss'].forEach(k => {
+        const el = document.getElementById('t-'+k);
+        if (el) el.className = (k==='drop5' ? 'tab tab-drop' : 'tab') + (k===t ? ' active' : '');
+    });
+    if (t === 'drop5') { sField = 'drop_from_high'; sDir = 'desc'; }
     render();
 }
+
 function setSort(f) { sDir = (sField===f && sDir==='desc') ? 'asc' : 'desc'; sField = f; visibleLimit = 200; render(); }
 function toggleRow(s, cb) { cb.checked ? sel.add(s) : sel.delete(s); updSel(); }
 function toggleAll(m) { document.querySelectorAll('.rcb').forEach(cb => { cb.checked = m.checked; m.checked ? sel.add(cb.dataset.s) : sel.delete(cb.dataset.s); }); updSel(); }
@@ -108,10 +135,52 @@ function updSel() { document.getElementById('selCnt').innerText = sel.size; docu
 
 function render() {
     const q = (document.getElementById('searchIn')?.value || '').trim().toUpperCase();
-    let rows = [...data];
+
+    let rows = data.map(item => {
+        if (item.price !== 'N/A' && typeof item.price === 'number') {
+            const sym = item.symbol;
+            const cur = item.price;
+            const dHigh = typeof item.day_high === 'number' ? item.day_high : cur;
+            const dLow = typeof item.day_low === 'number' ? item.day_low : cur;
+
+            if (!tracker[sym]) {
+                tracker[sym] = {
+                    prevPrice: cur,
+                    dir: 'flat',
+                    highest: Math.max(cur, dHigh),
+                    lowest: Math.min(cur, dLow)
+                };
+            } else {
+                // Check if current value moved UP or DOWN compared to last tick
+                if (cur > tracker[sym].prevPrice) tracker[sym].dir = 'up';
+                else if (cur < tracker[sym].prevPrice) tracker[sym].dir = 'down';
+                tracker[sym].prevPrice = cur;
+
+                // Update Highest High and Lowest Low
+                tracker[sym].highest = Math.max(tracker[sym].highest, cur, dHigh);
+                tracker[sym].lowest = Math.min(tracker[sym].lowest, cur, dLow);
+            }
+
+            item.dir = tracker[sym].dir;
+            item.highest_high = tracker[sym].highest;
+            item.lowest_low = tracker[sym].lowest;
+            item.drop_from_high = +(item.highest_high - cur).toFixed(2);
+        } else {
+            item.dir = 'flat';
+            item.highest_high = -999;
+            item.lowest_low = 999999;
+            item.drop_from_high = -999;
+        }
+        return item;
+    });
+
+    const drop5Count = rows.filter(x => x.price !== 'N/A' && x.drop_from_high >= MIN_DROP_RS).length;
+    document.getElementById('dropCnt').innerText = drop5Count;
+
     if (q) rows = rows.filter(x => x.symbol.includes(q));
-    if (tab==='gain') rows = rows.filter(x => x.price!=='N/A' && x.pct_change>0);
-    if (tab==='loss') rows = rows.filter(x => x.price!=='N/A' && x.pct_change<0);
+    if (tab === 'drop5') rows = rows.filter(x => x.price !== 'N/A' && x.drop_from_high >= MIN_DROP_RS);
+    if (tab === 'gain') rows = rows.filter(x => x.price !== 'N/A' && x.pct_change > 0);
+    if (tab === 'loss') rows = rows.filter(x => x.price!=='N/A' && x.pct_change<0);
     if (sField) rows.sort((a,b) => sField==='symbol' ? (sDir==='asc'?a.symbol.localeCompare(b.symbol):b.symbol.localeCompare(a.symbol)) : (sDir==='desc'?(b[sField]==='N/A'?-999:b[sField])-(a[sField]==='N/A'?-999:a[sField]):(a[sField]==='N/A'?999:a[sField])-(b[sField]==='N/A'?999:b[sField])));
     
     const total = rows.length;
